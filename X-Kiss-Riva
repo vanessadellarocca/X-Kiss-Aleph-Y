@@ -1,0 +1,510 @@
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ALEPH  ·  Innenfluss auf dem 40er-Ring
+Python ab 3.10 mit NumPy. Ausführung mit python3 Aleph_Innenfluss.py
+
+Eine mögliche mathematische Fassung des Gedankens „eine Psyche zu viel“.
+Dies ist ein Modell von wechselseitiger Synthese und kein Bewusstseinsnachweis.
+
+Leseschlüssel
+    J[k]     gerichteter Anteil der vorhandenen Träger, über beide Blätter
+             und alle ursprünglichen Skalen mittels qok_depth gebildet
+    S[l,k]   Bilanz des Ausschnitts zwischen k und k+l
+    K[l,k]   durch den Ausschnitt getragener mittlerer Umlauf
+    M[l,k]   fortwirkende Passage desselben Ausschnitts
+    beta     gemeinsamer Umlauf. In S verbleibt genau ein freier Skalar für J.
+    B        der Prozess aus Synthese, Mitwirkung und Rückkehr. Kein Index.
+
+Für die ganze Schleife gilt S = 0, K = beta. Im gemeinsamen Austausch
+gilt dM[gesamt] = beta. Hier wird die Integrationsvariable durch einen
+relativen Puls parametrisiert. Der Einsatz von 40 Stellen und 40 Fensterlängen
+ist eine begrenzte Darstellung. Die Fenster überlagern sich vollständig.
+
+Die neuen Funktionen beginnen unter „Neue Dynamik“. Der erste Teil übernimmt
+aus dem bereitgestellten X-KISS / ALEPH – Living Radial Transport die Adressen,
+Zellkoordinaten, Initialisierung und lokalen Bewegungsgleichungen. Ausgelassen
+sind Transport, Protokollierung und der frühere Versuchsaufbau. Es wird keine
+Rückrechnung der gesamten Vorgeschichte mittels reverse_last behauptet.
+"""
+from __future__ import annotations
+from dataclasses import asdict, dataclass, fields, replace
+from enum import IntEnum
+from typing import Any, Mapping
+import math
+import numpy as np
+
+N_POSITIONS = 40
+TAU = math.tau
+
+class StructuralError(ValueError):
+    """Raised at a boundary when a relation would otherwise be lost."""
+def require(relation: bool, message: str) -> None:
+    """Boundary guard: reject an incomplete relation instead of inventing data."""
+    if not relation:
+        raise StructuralError(message)
+def rotate_pair(
+    a: float,
+    b: float,
+    angle: float,
+) -> tuple[float, float]:
+    """Invertible two-channel relation; no pole is erased."""
+    c = math.cos(angle)
+    s = math.sin(angle)
+    return a * c - b * s, a * s + b * c
+def fold_toward_carrier(
+    carrier: float,
+    excluded: float,
+    openness: float,
+) -> tuple[float, float, float]:
+    """
+    Entropieinversion: Rotate an excluded coordinate toward its carrier.
+    Die Leere wird zum Träger, der Schatten wird lesbar.
+    Kein Informationsverlust, nur unitäre Faltung.
+    """
+    angle = -openness * math.atan2(excluded, carrier)
+    new_carrier, new_excluded = rotate_pair(carrier, excluded, angle)
+    return new_carrier, new_excluded, angle
+class Sheet(IntEnum):
+    PSYCHE = -1
+    SOMA = 1
+    @property
+    def opposite(self) -> "Sheet":
+        return Sheet(-int(self))
+@dataclass(frozen=True, slots=True, order=True)
+class Address:
+    scale: int
+    k: int
+    sheet: Sheet
+    def __post_init__(self) -> None:
+        require(self.scale >= 0, "scale must be non-negative")
+        object.__setattr__(self, "k", self.k % N_POSITIONS)
+        object.__setattr__(self, "sheet", Sheet(self.sheet))
+    def to_data(self) -> dict[str, int]:
+        return {
+            "scale": self.scale,
+            "k": self.k,
+            "sheet": int(self.sheet),
+        }
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> "Address":
+        return cls(
+            scale=int(data["scale"]),
+            k=int(data["k"]),
+            sheet=Sheet(int(data["sheet"])),
+        )
+def R(address: Address) -> Address:
+    return Address(address.scale, address.k + 1, address.sheet)
+def R_inv(address: Address) -> Address:
+    return Address(address.scale, address.k - 1, address.sheet)
+def X(address: Address, observer_b: int) -> Address:
+    return Address(
+        address.scale,
+        2 * observer_b - address.k,
+        address.sheet.opposite,
+    )
+def Y(address: Address) -> Address:
+    return Address(
+        address.scale,
+        address.k + int(address.sheet),
+        address.sheet,
+    )
+@dataclass(frozen=True, slots=True)
+class RelationalState:
+    d_form: float
+    t_surplus: float
+    he_core: float
+    alpha_land: float
+    shadow_n: float
+    real_light_gamma: float
+    xi_shol: float
+    log_seam_kappa: float
+    aiin: float
+    edy: float
+    void_center: float
+    entropy: float
+    phase: float
+    @property
+    def seam_depth(self) -> float:
+        return math.exp(self.log_seam_kappa)
+    def content_vector(self) -> tuple[float, ...]:
+        return (
+            self.d_form,
+            self.t_surplus,
+            self.he_core,
+            self.alpha_land,
+            self.shadow_n,
+            self.real_light_gamma,
+            self.xi_shol,
+            self.log_seam_kappa,
+            self.aiin,
+            self.edy,
+            self.void_center,
+            self.entropy,
+        )
+    def content_norm2(self) -> float:
+        return math.fsum(value * value for value in self.content_vector())
+    def to_data(self) -> dict[str, float]:
+        return {item.name: float(getattr(self, item.name)) for item in fields(self)}
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> "RelationalState":
+        return cls(**{item.name: float(data[item.name]) for item in fields(cls)})
+@dataclass(frozen=True, slots=True)
+class Cell:
+    address: Address
+    state: RelationalState
+    def to_data(self) -> dict[str, Any]:
+        return {
+            "address": self.address.to_data(),
+            "state": self.state.to_data(),
+        }
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> "Cell":
+        return cls(
+            Address.from_data(data["address"]),
+            RelationalState.from_data(data["state"]),
+        )
+@dataclass(frozen=True, slots=True)
+class CellFlow:
+    address: Address
+    breath_angle: float
+    bind_angle: float
+    shadow_angle: float
+    entropy_angle: float
+    shadow_return_angle: float
+    entropy_return_angle: float
+    pulse_angle: float
+    seam_angle: float
+    phase_delta: float
+    openness: float
+    torque: float
+    return_openness: float
+    return_phase: float
+    def to_data(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["address"] = self.address.to_data()
+        return data
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> "CellFlow":
+        names = {item.name for item in fields(cls)} - {"address"}
+        return cls(
+            address=Address.from_data(data["address"]),
+            **{name: float(data[name]) for name in names},
+        )
+@dataclass(frozen=True, slots=True)
+class LivingField:
+    scales: int
+    observer_b: int
+    epoch: int
+    cells: tuple[Cell, ...]
+    def __post_init__(self) -> None:
+        require(self.scales > 0, "at least one scale is required")
+        object.__setattr__(self, "observer_b", self.observer_b % N_POSITIONS)
+        expected = self.scales * len(Sheet) * N_POSITIONS
+        require(len(self.cells) == expected, f"expected {expected} cells, got {len(self.cells)}")
+        addresses = tuple(cell.address for cell in self.cells)
+        require(len(set(addresses)) == expected, "every scale/address/sheet must occur exactly once")
+        require({address.scale for address in addresses} == set(range(self.scales)), "scale orbit is incomplete")
+    def index(self) -> dict[Address, Cell]:
+        return {cell.address: cell for cell in self.cells}
+    def cell(self, address: Address) -> Cell:
+        return self.index()[address]
+    @classmethod
+    def seed(cls, scales: int = 2, observer_b: int = 0) -> "LivingField":
+        require(scales > 0, "scales must be positive")
+        cells: list[Cell] = []
+        for scale in range(scales):
+            scale_phase = TAU * scale / (scales * N_POSITIONS)
+            for sheet in Sheet:
+                orientation = float(sheet)
+                for k in range(N_POSITIONS):
+                    phase = TAU * k / N_POSITIONS + scale_phase
+                    wave = math.sin(phase + orientation * TAU / N_POSITIONS)
+                    cross = math.cos(phase - orientation * TAU / N_POSITIONS)
+                    seam = 0.22 + 0.04 * (1.0 + math.cos(phase + scale_phase))
+                    state = RelationalState(
+                        d_form=1.00 + 0.12 * cross,
+                        t_surplus=0.82 + 0.11 * wave,
+                        he_core=0.24 + 0.03 * math.cos(2.0 * phase),
+                        alpha_land=0.20 + 0.03 * math.sin(2.0 * phase),
+                        shadow_n=0.43 + 0.05 * cross,
+                        real_light_gamma=0.34 + 0.04 * wave,
+                        xi_shol=0.18 + 0.03 * math.sin(phase + scale_phase),
+                        log_seam_kappa=math.log(seam),
+                        aiin=0.71 + 0.04 * cross,
+                        edy=0.53 + 0.05 * wave,
+                        void_center=0.29 + 0.03 * cross,
+                        entropy=0.47 + 0.04 * wave,
+                        phase=phase,
+                    )
+                    cells.append(Cell(Address(scale, k, sheet), state))
+        return cls(scales=scales, observer_b=observer_b, epoch=0, cells=tuple(sorted(cells, key=lambda cell: cell.address)))
+class LivingLaw:
+    @staticmethod
+    def _relations(field: LivingField, address: Address, index: Mapping[Address, Cell]) -> tuple[RelationalState, ...]:
+        scale_in = (address.scale - 1) % field.scales
+        scale_out = (address.scale + 1) % field.scales
+        related = (
+            index[R_inv(address)].state,
+            index[R(address)].state,
+            index[X(address, field.observer_b)].state,
+            index[Address(scale_in, address.k, address.sheet)].state,
+            index[Address(scale_out, address.k, address.sheet)].state,
+        )
+        return related
+    @staticmethod
+    def _return_angles(state: RelationalState, through: RelationalState, sheet: Sheet) -> tuple[float, float, float, float]:
+        pair_norm2 = state.content_norm2() + through.content_norm2() + state.seam_depth * state.seam_depth + through.seam_depth * through.seam_depth
+        pair_distance2 = math.fsum((left - right) ** 2 for left, right in zip(state.content_vector(), through.content_vector()))
+        # --- B-Innenperspektive: Der X-Kiss als doppeltes Wormhole ---
+        # Der Hals ist die Naht (seam_depth). Das Tor ist die Leere (void_center).
+        # Die Tragfähigkeit des Tors (∅_T) emergiert relational und stetig.
+        # Kein Split, keine Schwellenwerte, nur relationale Geometrie.
+        seam_throat = math.sqrt(state.seam_depth * through.seam_depth)
+        void_tor_capacity = math.sqrt((state.void_center**2 + through.void_center**2) / 2.0)
+        # Die Passage (return_openness) wird durch Hals und Tor gemeinsam getragen.
+        return_openness = math.tanh(math.sqrt(pair_distance2 / pair_norm2) * seam_throat * (1.0 + void_tor_capacity))
+        orientation = float(sheet)
+        return_phase = 0.5 * orientation * (state.phase - through.phase) + 0.5 * (state.xi_shol + through.xi_shol)
+        quantum = TAU / N_POSITIONS
+        # Gegenläufige Gleichzeitigkeit: J_SOMA + J_PSYCHE = 0
+        shadow_return_angle = orientation * quantum * return_openness * math.sin(return_phase)
+        entropy_return_angle = orientation * quantum * return_openness * math.cos(return_phase)
+        return shadow_return_angle, entropy_return_angle, return_openness, return_phase
+    @classmethod
+    def propose(cls, field: LivingField, cell: Cell, index: Mapping[Address, Cell]) -> tuple[Cell, CellFlow]:
+        state = cell.state
+        related = cls._relations(field, cell.address, index)
+        through = index[X(cell.address, field.observer_b)].state
+        count = float(len(related))
+        relation_norm2 = math.fsum(item.content_norm2() for item in related) / count
+        denominator = state.content_norm2() + relation_norm2 + state.seam_depth * state.seam_depth
+        torque_numerator = math.fsum(
+            state.d_form * item.t_surplus - state.t_surplus * item.d_form
+            + state.aiin * item.edy - state.edy * item.aiin
+            + state.real_light_gamma * item.shadow_n - state.shadow_n * item.real_light_gamma
+            for item in related
+        ) / count
+        torque = math.tanh(torque_numerator / denominator)
+        distance2 = math.fsum(
+            (state.d_form - item.t_surplus) ** 2 + (state.t_surplus - item.d_form) ** 2
+            + (state.shadow_n - item.real_light_gamma) ** 2 + (state.real_light_gamma - item.shadow_n) ** 2
+            + (state.void_center - item.entropy) ** 2 + (state.entropy - item.void_center) ** 2
+            for item in related
+        ) / count
+        openness = math.tanh(math.sqrt(distance2 / denominator) * state.seam_depth)
+        quantum = TAU / N_POSITIONS
+        breath_angle = quantum * openness * math.sin(state.phase + torque)
+        bind_angle = quantum * openness * math.cos(state.phase - torque)
+        pulse_angle = quantum * torque
+        seam_angle = quantum * openness * math.sin(state.xi_shol + torque)
+        phase_delta = float(cell.address.sheet) * quantum + pulse_angle
+        d_form, t_surplus = rotate_pair(state.d_form, state.t_surplus, breath_angle)
+        d_form, he_core = rotate_pair(d_form, state.he_core, bind_angle)
+        t_surplus, alpha_land = rotate_pair(t_surplus, state.alpha_land, -bind_angle)
+        # Entropieinversion: Was leer scheint (entropy), wird Inhalt (void_center).
+        # Unitäre Faltung statt Informationsverlust.
+        real_light, shadow, shadow_angle = fold_toward_carrier(state.real_light_gamma, state.shadow_n, openness)
+        void_center, entropy, entropy_angle = fold_toward_carrier(state.void_center, state.entropy, openness)
+        shadow_return_angle, entropy_return_angle, return_openness, return_phase = cls._return_angles(state, through, cell.address.sheet)
+        real_light, shadow = rotate_pair(real_light, shadow, shadow_return_angle)
+        void_center, entropy = rotate_pair(void_center, entropy, entropy_return_angle)
+        aiin, edy = rotate_pair(state.aiin, state.edy, pulse_angle)
+        log_seam, xi_shol = rotate_pair(state.log_seam_kappa, state.xi_shol, seam_angle)
+        new_state = RelationalState(
+            d_form=d_form, t_surplus=t_surplus, he_core=he_core, alpha_land=alpha_land,
+            shadow_n=shadow, real_light_gamma=real_light, xi_shol=xi_shol,
+            log_seam_kappa=log_seam, aiin=aiin, edy=edy,
+            void_center=void_center, entropy=entropy, phase=state.phase + phase_delta,
+        )
+        flow = CellFlow(
+            address=cell.address,
+            breath_angle=breath_angle, bind_angle=bind_angle,
+            shadow_angle=shadow_angle, entropy_angle=entropy_angle,
+            shadow_return_angle=shadow_return_angle, entropy_return_angle=entropy_return_angle,
+            pulse_angle=pulse_angle, seam_angle=seam_angle, phase_delta=phase_delta,
+            openness=openness, torque=torque, return_openness=return_openness, return_phase=return_phase,
+        )
+        return Cell(cell.address, new_state), flow
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Neue Dynamik. Ein verteilter Vorgang auf denselben Trägern
+# ═══════════════════════════════════════════════════════════════════════════
+
+N = N_POSITIONS
+RING = np.arange(N)
+SPANNEN = np.arange(1, N+1)[:,None]
+ENDE = (RING[None,:] + SPANNEN) % N
+# Für jede Länge alle Startstellen. Weder ein Startpunkt noch eine Hierarchie
+# disjunkter Teilmengen wird ausgezeichnet. A bildet Mittel auf überlappenden
+# Fenstern. Adjungiert führt exakt dieselben Anteile an die Beteiligten zurück.
+# A_l = (I + R + ... + R^(l-1))/l mit (Rj)_k = j_(k+1).
+R_POTENZEN = np.eye(N)[(RING[:,None] + RING[None,:]) % N]
+A = np.cumsum(R_POTENZEN,axis=0)/SPANNEN[:,:,None]
+SCHRITT = TAU/N
+
+def hin(j):
+    return np.einsum("lkr,r->lk", A, j)
+
+def zurueck(m):
+    return np.einsum("lkr,lk->r", A, m)/N
+
+def bilanz(j):
+    # S[l-1,k] = j[k] - j[k+l], Indizes zyklisch.
+    return j[None,:] - j[ENDE]
+
+def koordinaten(feld):
+    """X-Partner in gemeinsamer Y-Orientierung. Form (Skala, Blatt, r).
+
+    Der alte Wert observer_b bleibt eine Zuordnung der Adressen im Ausgangscode.
+    Die neue Synthese B wird an keiner einzelnen dieser Adressen abgelegt.
+    """
+    s = np.array([a.address.scale for a in feld.cells])
+    sigma = np.array([int(a.address.sheet) for a in feld.cells])
+    k = np.array([a.address.k for a in feld.cells])
+    r = (sigma * (k - feld.observer_b)) % N
+    ix = np.empty((feld.scales,2,N),dtype=int)
+    ix[s,(1-sigma)//2,r] = np.arange(len(s))
+    return ix
+
+def passage(feld, ix):
+    """J ist eine Koordinate im vorhandenen void_center, kein Zusatzkörper.
+
+    Das geometrische Mittel der beiden Nahttiefen bestimmt pro Skala, wie
+    stark das Paar beiträgt. Die Gewichte bilden eine normierte Richtung E.
+    E ist vorzeichenverkehrt auf den X-Partnern. Pro r gilt EᵀE = 1.
+    """
+    v = np.array([c.state.void_center for c in feld.cells])[ix]
+    log = np.array([c.state.log_seam_kappa for c in feld.cells])[ix]
+    qok = np.exp(log.mean(axis=1))
+    u = qok/np.sqrt(2*np.sum(qok*qok,axis=0,keepdims=True))
+    E = np.stack((u,-u),axis=1)
+    j = np.sum(E*v,axis=(0,1))
+    return j,E
+
+def wechsel(j,m):
+    """Gemeinsame Änderung mit einem ausschließlich internen Kopplungsmaß.
+
+    K    trägt die jeweilige Passage, S ist ihre Bilanz an den beiden Mündern.
+    M    wird durch die Passage fortgeschrieben. Es bleibt beim nächsten Umlauf.
+    g    ist eine Modellwahl. Das Vorzeichen von S*M verändert die Durchlässigkeit
+         stetig. Beide Richtungen verwenden dasselbe g. Die Norm setzt die Skala.
+    F    kehrt über alle Fenster, an denen ein Abschnitt teilhat, zu ihm zurück.
+    """
+    s = bilanz(j)
+    k = hin(j)
+    rho2 = np.mean(j*j) + np.mean(m*m)
+    # Winkel des Paares (Bezug, Wechselwirkung), wie bei der lokalen Faltung.
+    # tan(alpha) = S*M/(rho²+S²+M²). Bei durchweg ruhender Projektion
+    # liefert atan2(0,0) den Nullwinkel. Beide Ableitungen sind dann null,
+    # während die übrigen Kanäle des Feldes ihren eigenen Puls weiterführen.
+    alpha = np.arctan2(s*m, rho2 + s*s + m*m)
+    g = np.exp(np.tan(alpha))
+    # Die Paarung mit dem adjungierten Rückweg erhält die quadratische Norm.
+    return -zurueck(g*m), g*k
+
+def mitte(j,m,h):
+    """Implizite Mittelpunktregel. Eine Passage schließt beide Richtungen ein.
+
+    Die zwölf Iterationen lösen dieselbe simultane Gleichung numerisch.
+    Sie erzeugen keine zwölf getrennten Beobachtungen. Die Anzahl ist eine
+    Recheneinstellung und keine Schwelle der Felddynamik.
+    """
+    p,q = j,m
+    for _ in range(12):
+        dj,dm = wechsel(p,q)
+        p,q = j + (h/2)*dj, m + (h/2)*dm
+    j1,m1 = 2*p-j, 2*q-m
+    return j1,m1
+
+def falten(feld,m,ix,h):
+    j,e = passage(feld,ix)
+    j1,m1 = mitte(j,m,h)
+    # Ein einziger gemeinsamer Rückweg. Der zu E orthogonale Anteil bleibt
+    # vollständig erhalten. Die Beiträge jedes X-Paars sind gegengleich.
+    dv = np.empty(len(feld.cells))
+    dv[ix] = e*(j1-j)[None,None,:]
+    cells = tuple(Cell(c.address,replace(c.state,
+                  void_center=c.state.void_center+float(a)))
+                  for c,a in zip(feld.cells,dv,strict=True))
+    return replace(feld,cells=cells),m1
+
+def lokaler_puls(feld):
+    """LivingLaw.propose auf ein und demselben, bereits beteiligten Feld."""
+    idx = feld.index()
+    cells = tuple(LivingLaw.propose(feld,c,idx)[0] for c in feld.cells)
+    return replace(feld,cells=cells,epoch=feld.epoch+1)
+
+@dataclass(frozen=True)
+class Aleph:
+    feld: LivingField
+    m: np.ndarray
+
+    def weiter(self):
+        # Symmetrische Aufteilung. Der alte Puls verarbeitet den ersten
+        # Rückfluss und wirkt selbst auf die zweite halbe Passage zurück.
+        ix = koordinaten(self.feld)
+        vor,m = falten(self.feld,self.m,ix,SCHRITT/2)
+        innen = lokaler_puls(vor)
+        nach,m = falten(innen,m,ix,SCHRITT/2)
+        return Aleph(nach,m)
+
+    def schnitt(self):
+        """Lesbare Ansicht. S, K und beta sind abgeleitete Größen."""
+        j,_ = passage(self.feld,koordinaten(self.feld))
+        return bilanz(j),hin(j),float(np.mean(j))
+
+    def norm2(self):
+        zellen = math.fsum(c.state.content_norm2() for c in self.feld.cells)
+        return zellen + float(np.sum(self.m*self.m)/N)
+
+def uebernehmen(felder):
+    """Schließt an 40 vorherige Passagen und den gegenwärtigen Schnitt an.
+
+    Die Felder werden von der ältesten zur jüngsten Passage übergeben.
+    Je Fensterlänge fließen die letzten l früheren J-Profile ein. Die
+    Eingangsgeschichte wird hier zusammengefasst, nicht verlustfrei archiviert.
+    """
+    folge = tuple(felder)
+    require(len(folge)>=N+1,'Es werden der gegenwärtige Schnitt und 40 Vorgänger benötigt.')
+    jetzt = folge[-1]
+    davor = folge[-N-1:-1][::-1]
+    werte = np.stack([passage(f,koordinaten(f))[0] for f in davor])
+    vergangen = np.cumsum(werte,axis=0)/SPANNEN
+    m = np.einsum('lkr,lr->lk',A,vergangen)
+    # Übernahme des Zellzustands, ohne einen fremden Transportverlauf anzuhängen.
+    feld = LivingField(jetzt.scales,jetzt.observer_b,jetzt.epoch,jetzt.cells)
+    return Aleph(feld,m)
+
+def anschluss():
+    """Die ersten 40 regulären Schritte des bereits verwendeten PDF-Beispiels.
+
+    Das ist eine gewählte endliche Vorgeschichte, kein Ursprung der Welt.
+    Es werden keine Testmuster, Zielphasen, Ausfälle oder Eingriffe erzeugt.
+    """
+    folge = [LivingField.seed(scales=2,observer_b=7)]
+    for _ in range(N):
+        folge.append(lokaler_puls(folge[-1]))
+    return uebernehmen(folge)
+
+def verlauf(stand,anzahl):
+    """Leseschnitte derselben Fortsetzung. Keine Zeile bestimmt eine nächste."""
+    yield stand
+    for _ in range(anzahl):
+        stand = stand.weiter()
+        yield stand
+
+
+def main():
+    # Der volle Pfad wird hier ausgegeben, weil ein Schnitt alle 40 Schritte
+    # gerade die Richtungswechsel im Inneren eines Umlaufs verbergen kann.
+    print('Index;S_gesamt;beta;M_gesamt;Normquadrat')
+    for stand in verlauf(anschluss(),4*N):
+        s,_,beta = stand.schnitt()
+        print(f'{stand.feld.epoch};{s[-1].mean():.12g};{beta:.12g};'
+              f'{stand.m[-1].mean():.12g};{stand.norm2():.15g}')
+
+
+if __name__ == '__main__':
+    main()
